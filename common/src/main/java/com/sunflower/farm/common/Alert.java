@@ -1,9 +1,11 @@
-package com.sunflower.farm.alert;
+package com.sunflower.farm.common;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 /**
- * Alert model for Kafka messages
+ * An alert, as it travels through Kafka.
+ * resolved = true means that the sensor has recovered, which closes its open alerts.
  */
 public class Alert {
     private String id;
@@ -32,7 +34,7 @@ public class Alert {
     }
 
     private String generateId() {
-        return alertType + "-" + System.currentTimeMillis();
+        return alertType + "-" + UUID.randomUUID();
     }
 
     // Getters and Setters

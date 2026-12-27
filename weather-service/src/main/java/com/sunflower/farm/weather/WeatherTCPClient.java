@@ -2,6 +2,7 @@ package com.sunflower.farm.weather;
 
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 
 /**
  * TCP Socket Client to test the Weather Service
@@ -19,8 +20,8 @@ public class WeatherTCPClient {
 
         try (
                 Socket socket = new Socket(HOST, PORT);
-                PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
-                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()))
+                PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
+                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
         ) {
             System.out.println("✅ Connected to server at " + HOST + ":" + PORT + "\n");
 

@@ -1,4 +1,4 @@
-package com.sunflower.farm.weather;
+package com.sunflower.farm.common;
 
 import com.google.gson.*;
 import java.lang.reflect.Type;
@@ -7,7 +7,6 @@ import java.time.format.DateTimeFormatter;
 
 /**
  * Custom Gson adapter for LocalDateTime serialization/deserialization
- * This allows Gson to properly handle Java 8+ time objects
  */
 public class LocalDateTimeAdapter
         implements JsonSerializer<LocalDateTime>, JsonDeserializer<LocalDateTime> {

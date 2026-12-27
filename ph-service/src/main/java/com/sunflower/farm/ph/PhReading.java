@@ -17,7 +17,7 @@ public class PhReading implements Serializable {
     private String sensorId;
     private LocalDateTime timestamp;
     private String status;  // "NORMAL", "WARNING", "CRITICAL"
-    private String soilType; // "Sandy", "Loamy", "Clay"
+    private String soilType; // the simulated field is loamy
 
     // Default constructor
     public PhReading() {
@@ -27,10 +27,9 @@ public class PhReading implements Serializable {
     }
 
     // Constructor with values
-    public PhReading(double phLevel, String soilType) {
+    public PhReading(double phLevel) {
         this();
         this.phLevel = phLevel;
-        this.soilType = soilType;
         this.status = determineStatus();
     }
 
@@ -82,10 +81,6 @@ public class PhReading implements Serializable {
 
     public String getStatus() {
         return status;
-    }
-
-    public void setStatus(String status) {
-        this.status = status;
     }
 
     public String getSoilType() {

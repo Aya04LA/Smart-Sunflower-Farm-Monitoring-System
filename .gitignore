@@ -1,8 +1,14 @@
-target/ 
-*.class 
-.idea/ 
-*.iml 
-*.log 
-
 # Build output
-**/target/
+target/
+*.class
+dependency-reduced-pom.xml
+
+# IDE and system files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Logs and local settings
+*.log
+.env

@@ -76,7 +76,7 @@ public class PhRMIClient {
             // Test 9: Get all readings
             System.out.println("Test 9: Get All Readings");
             List<PhReading> allReadings = phService.getAllReadings();
-            System.out.println("Total readings in database: " + allReadings.size());
+            System.out.println("Stored readings received (max 1000): " + allReadings.size());
             System.out.println();
 
             System.out.println("════════════════════════════════════════════════════════════");

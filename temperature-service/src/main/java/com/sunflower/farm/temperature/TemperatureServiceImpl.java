@@ -1,49 +1,34 @@
 package com.sunflower.farm.temperature;
 
+import com.sunflower.farm.common.Database;
 import jakarta.jws.WebService;
-import java.util.Random;
+import jakarta.xml.ws.WebServiceException;
+
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
- * SOAP Web Service Implementation for Temperature Monitoring
+ * SOAP Web Service Implementation for Temperature Monitoring.
+ * A database failure reaches the client as a SOAP fault.
  */
 @WebService(endpointInterface = "com.sunflower.farm.temperature.ITemperatureService")
 public class TemperatureServiceImpl implements ITemperatureService {
 
-    private DatabaseManager db;
-    private Random random;
-    private TemperatureReading lastReading;
+    private final TemperatureSensor sensor;
+    private final DatabaseManager db;
 
-    public TemperatureServiceImpl() {
-        this.db = new DatabaseManager();
-        this.random = new Random();
-        System.out.println("✅ Temperature Service initialized");
+    public TemperatureServiceImpl(TemperatureSensor sensor, DatabaseManager db) {
+        this.sensor = sensor;
+        this.db = db;
     }
 
     @Override
     public String getCurrentReading() {
-        // Simulate realistic temperature readings for sunflowers
-        // Air: 20-30°C optimal, Soil: 15-25°C optimal
-        double airTemp = 18 + (random.nextDouble() * 15);    // 18-33°C
-        double soilTemp = 13 + (random.nextDouble() * 15);   // 13-28°C
-
-        TemperatureReading reading = new TemperatureReading(airTemp, soilTemp);
-        this.lastReading = reading;
-
-        // Save to database
-        boolean saved = db.saveTemperatureReading(reading);
-
-        // Create alert if critical
-        if ("CRITICAL".equals(reading.getStatus()) && saved) {
-            db.createAlert(
-                    "TEMPERATURE_ALERT",
-                    "HIGH",
-                    String.format("Temperature critical! Air: %.1f°C, Soil: %.1f°C",
-                            airTemp, soilTemp),
-                    reading.getSensorId()
-            );
-        }
-
-        return String.format(
+        TemperatureReading reading = current();
+        // Locale.ROOT: on a French PC, %.2f would print 32,59, which is not valid JSON.
+        return String.format(Locale.ROOT,
                 "{\"sensorId\":\"%s\", \"airTemperature\":%.2f, \"soilTemperature\":%.2f, " +
                         "\"status\":\"%s\", \"timestamp\":\"%s\"}",
                 reading.getSensorId(),
@@ -56,89 +41,71 @@ public class TemperatureServiceImpl implements ITemperatureService {
 
     @Override
     public String getStatus() {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
+        TemperatureReading reading = current();
+        String message = switch (reading.getStatus()) {
+            case "NORMAL" -> "Temperature optimal for sunflower growth";
+            case "WARNING" -> "Temperature approaching critical levels";
+            default -> "ALERT: Temperature outside safe range!";
+        };
 
-        String message;
-        switch(lastReading.getStatus()) {
-            case "NORMAL":
-                message = "Temperature optimal for sunflower growth";
-                break;
-            case "WARNING":
-                message = "Temperature approaching critical levels";
-                break;
-            case "CRITICAL":
-                message = "ALERT: Temperature outside safe range!";
-                break;
-            default:
-                message = "Unknown status";
-        }
-
-        return String.format(
+        return String.format(Locale.ROOT,
                 "{\"status\":\"%s\", \"message\":\"%s\", \"airTemp\":%.2f, \"soilTemp\":%.2f}",
-                lastReading.getStatus(),
+                reading.getStatus(),
                 message,
-                lastReading.getAirTemperature(),
-                lastReading.getSoilTemperature()
+                reading.getAirTemperature(),
+                reading.getSoilTemperature()
         );
     }
 
     @Override
     public String getHistory(int count) {
-        var readings = db.getRecentTemperatureReadings(count);
-        StringBuilder json = new StringBuilder("[");
-
-        for (int i = 0; i < readings.size(); i++) {
-            TemperatureReading r = readings.get(i);
-            json.append(String.format(
-                    "{\"id\":%d, \"airTemp\":%.2f, \"soilTemp\":%.2f, \"status\":\"%s\", \"timestamp\":\"%s\"}",
-                    r.getId(), r.getAirTemperature(), r.getSoilTemperature(),
-                    r.getStatus(), r.getTimestamp()
-            ));
-            if (i < readings.size() - 1) json.append(",");
+        try {
+            List<TemperatureReading> readings = db.getRecent(count);
+            return readings.stream()
+                    .map(r -> String.format(Locale.ROOT,
+                            "{\"id\":%d, \"airTemp\":%.2f, \"soilTemp\":%.2f, \"status\":\"%s\", \"timestamp\":\"%s\"}",
+                            r.getId(), r.getAirTemperature(), r.getSoilTemperature(),
+                            r.getStatus(), r.getTimestamp()))
+                    .collect(Collectors.joining(",", "[", "]"));
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
         }
-
-        json.append("]");
-        return json.toString();
     }
 
     @Override
     public double getAirTemperature() {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
-        return lastReading.getAirTemperature();
+        return current().getAirTemperature();
     }
 
     @Override
     public double getSoilTemperature() {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
-        return lastReading.getSoilTemperature();
+        return current().getSoilTemperature();
     }
 
     @Override
     public String simulateReadings(int count) {
-        int saved = 0;
-        for (int i = 0; i < count; i++) {
-            double airTemp = 18 + (random.nextDouble() * 15);
-            double soilTemp = 13 + (random.nextDouble() * 15);
-
-            TemperatureReading reading = new TemperatureReading(airTemp, soilTemp);
-            reading.setTimestamp(reading.getTimestamp().minusMinutes(count - i));
-
-            if (db.saveTemperatureReading(reading)) {
-                saved++;
-            }
+        try {
+            return "{\"message\":\"Simulated " + sensor.simulatePast(count) + " temperature readings\"}";
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
         }
-
-        return String.format("{\"message\":\"Simulated %d temperature readings\"}", saved);
     }
 
     @Override
     public String ping() {
         return "Temperature Service is running! 🌡️";
+    }
+
+    private TemperatureReading current() {
+        try {
+            return sensor.current();
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
+        }
+    }
+
+    private static WebServiceException databaseUnavailable(SQLException e) {
+        System.err.println("❌ Database error: " + Database.reason(e));
+        return new WebServiceException("The database is not available right now");
     }
 }

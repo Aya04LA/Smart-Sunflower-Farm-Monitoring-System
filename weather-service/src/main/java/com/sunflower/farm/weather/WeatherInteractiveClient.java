@@ -2,6 +2,7 @@ package com.sunflower.farm.weather;
 
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
 
 /**
@@ -20,8 +21,8 @@ public class WeatherInteractiveClient {
 
         try (
                 Socket socket = new Socket(HOST, PORT);
-                PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
-                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
+                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                 Scanner scanner = new Scanner(System.in)
         ) {
             System.out.println("✅ Connected to server at " + HOST + ":" + PORT);
@@ -30,7 +31,7 @@ public class WeatherInteractiveClient {
             System.out.println("  • CURRENT      - Get current weather reading");
             System.out.println("  • STATUS       - Get weather status");
             System.out.println("  • HISTORY:N    - Get last N readings (e.g., HISTORY:5)");
-            System.out.println("  • ALL          - Get all readings");
+            System.out.println("  • ALL          - Get stored readings (max 1000)");
             System.out.println("  • SIMULATE:N   - Simulate N readings (e.g., SIMULATE:10)");
             System.out.println("  • FORECAST     - Get weather forecast");
             System.out.println("  • PING         - Health check");

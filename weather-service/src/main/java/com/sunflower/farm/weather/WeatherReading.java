@@ -120,10 +120,6 @@ public class WeatherReading {
         return status;
     }
 
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
     public String getWeatherCondition() {
         return weatherCondition;
     }

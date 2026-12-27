@@ -1,10 +1,16 @@
 package com.sunflower.farm.temperature;
 
+import com.sunflower.farm.common.AlertPublisher;
+import com.sunflower.farm.common.AlertTracker;
+import com.sunflower.farm.common.Database;
+import com.sunflower.farm.common.SensorLoop;
 import jakarta.xml.ws.Endpoint;
+
+import java.util.Random;
 
 /**
  * SOAP Web Service Server for Temperature Monitoring
- * This publishes the SOAP service on port 8080
+ * This publishes the SOAP service on port 8085
  */
 public class TemperatureServer {
 
@@ -16,8 +22,13 @@ public class TemperatureServer {
         System.out.println("════════════════════════════════════════════════════════════");
 
         try {
+            Database database = Database.fromEnvironment();
+            DatabaseManager db = new DatabaseManager(database);
+            TemperatureSensor sensor = new TemperatureSensor(db,
+                    new AlertTracker("TEMPERATURE", TemperatureSensor.SENSOR_ID, new AlertPublisher()), new Random());
+
             // Publish the SOAP service
-            Endpoint endpoint = Endpoint.publish(URL, new TemperatureServiceImpl());
+            Endpoint.publish(URL, new TemperatureServiceImpl(sensor, db));
 
             System.out.println("✅ SOAP Service started successfully!");
             System.out.println("📍 WSDL URL: " + URL + "?wsdl");
@@ -39,6 +50,9 @@ public class TemperatureServer {
             System.out.println("💡 Test with SoapUI or create a SOAP client");
             System.out.println("Press CTRL+C to stop the server...");
             System.out.println("════════════════════════════════════════════════════════════");
+
+            database.reportStatus();
+            SensorLoop.start(sensor::sample);
 
             // Keep server running
             Thread.currentThread().join();

@@ -1,165 +1,124 @@
 package com.sunflower.farm;
 
+import com.sunflower.farm.common.Database;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import java.util.List;
-import java.util.Random;
+
+import java.sql.SQLException;
 
 /**
- * REST API Resource for Humidity Monitoring
- * Now with database persistence!
+ * REST API Resource for Humidity Monitoring.
+ * GET requests only read; anything that stores or deletes data is a POST or DELETE.
+ * A database failure becomes a 503 (see DatabaseErrorMapper).
  */
 @Path("/humidity")
+@Produces(MediaType.APPLICATION_JSON)
 public class HumidityResource {
 
-    private static DatabaseManager db = new DatabaseManager();
-    private static Random random = new Random();
+    private final HumiditySensor sensor;
+    private final DatabaseManager db;
+
+    public HumidityResource(HumiditySensor sensor, DatabaseManager db) {
+        this.sensor = sensor;
+        this.db = db;
+    }
 
     /**
      * GET /humidity/current
-     * Returns the current humidity reading (simulated) and saves to DB
+     * Returns the sensor's latest reading
      */
     @GET
     @Path("/current")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response getCurrentReading() {
-        // Simulate sensor reading with realistic values for sunflowers
-        double soilMoisture = 60 + (random.nextDouble() * 25); // 60-85%
-        double airHumidity = 40 + (random.nextDouble() * 35);  // 40-75%
-
-        HumidityReading reading = new HumidityReading(soilMoisture, airHumidity);
-
-        // Save to database
-        db.saveHumidityReading(reading);
-
-        // Create alert if status is critical
-        if ("CRITICAL".equals(reading.getStatus())) {
-            db.createAlert(
-                    "HUMIDITY_ALERT",
-                    "HIGH",
-                    "Humidity levels are critical! Soil: " + reading.getSoilMoisture() + "%, Air: " + reading.getAirHumidity() + "%",
-                    reading.getSensorId()
-            );
-        }
-
-        return Response.ok(reading).build();
+    public HumidityReading getCurrentReading() throws SQLException {
+        return sensor.current();
     }
 
     /**
      * GET /humidity/all
-     * Returns all recorded readings from database
+     * Returns the stored readings, newest first (at most 1000)
      */
     @GET
     @Path("/all")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response getAllReadings() {
-        List<HumidityReading> readings = db.getAllHumidityReadings();
-        return Response.ok(readings).build();
-    }
-
-    /**
-     * GET /humidity/status
-     * Returns current sensor status from latest DB reading
-     */
-    @GET
-    @Path("/status")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response getStatus() {
-        HumidityReading latest = db.getLatestHumidityReading();
-
-        if (latest == null) {
-            // No readings yet, create one
-            return getCurrentReading();
-        }
-
-        String message = switch(latest.getStatus()) {
-            case "NORMAL" -> "All humidity levels are optimal for sunflowers";
-            case "WARNING" -> "Humidity levels approaching critical thresholds";
-            case "CRITICAL" -> "ALERT: Humidity levels outside safe range!";
-            default -> "Unknown status";
-        };
-
-        return Response.ok(new StatusResponse(
-                latest.getStatus(),
-                message,
-                latest.getSoilMoisture(),
-                latest.getAirHumidity()
-        )).build();
-    }
-
-    /**
-     * POST /humidity/reading
-     * Manually add a reading and save to DB
-     */
-    @POST
-    @Path("/reading")
-    @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response addReading(HumidityReading reading) {
-        boolean saved = db.saveHumidityReading(reading);
-
-        if (saved) {
-            return Response.status(Response.Status.CREATED)
-                    .entity(reading)
-                    .build();
-        } else {
-            return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                    .entity(new MessageResponse("Failed to save reading"))
-                    .build();
-        }
+    public Response getAllReadings() throws SQLException {
+        return Response.ok(db.getRecent(Database.MAX_ROWS)).build();
     }
 
     /**
      * GET /humidity/history/{count}
-     * Get last N readings from database
+     * Returns the last N readings (at most 1000)
      */
     @GET
     @Path("/history/{count}")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response getHistory(@PathParam("count") int count) {
-        List<HumidityReading> recent = db.getRecentHumidityReadings(count);
-        return Response.ok(recent).build();
+    public Response getHistory(@PathParam("count") int count) throws SQLException {
+        return Response.ok(db.getRecent(count)).build();
+    }
+
+    /**
+     * GET /humidity/status
+     * Explains the latest reading
+     */
+    @GET
+    @Path("/status")
+    public StatusResponse getStatus() throws SQLException {
+        HumidityReading latest = sensor.current();
+        String message = switch (latest.getStatus()) {
+            case "NORMAL" -> "All humidity levels are optimal for sunflowers";
+            case "WARNING" -> "Humidity levels approaching critical thresholds";
+            default -> "ALERT: Humidity levels outside safe range!";
+        };
+        return new StatusResponse(latest.getStatus(), message, latest.getSoilMoisture(), latest.getAirHumidity());
+    }
+
+    /**
+     * POST /humidity/reading
+     * Adds a reading by hand, for example {"soilMoisture": 20, "airHumidity": 50}.
+     * Only the two measurements are used: the service decides the time and the status.
+     */
+    @POST
+    @Path("/reading")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response addReading(NewReading input) throws SQLException {
+        if (input == null || !isPercentage(input.soilMoisture) || !isPercentage(input.airHumidity)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new MessageResponse("soilMoisture and airHumidity are required, each from 0 to 100"))
+                    .build();
+        }
+        HumidityReading saved = sensor.submit(new HumidityReading(input.soilMoisture, input.airHumidity));
+        return Response.status(Response.Status.CREATED).entity(saved).build();
+    }
+
+    /**
+     * POST /humidity/simulate/{minutes}
+     * Fills in one reading for each of the last N minutes (at most 1000)
+     */
+    @POST
+    @Path("/simulate/{minutes}")
+    public MessageResponse simulateReadings(@PathParam("minutes") int minutes) throws SQLException {
+        return new MessageResponse("Simulated " + sensor.simulatePast(minutes) + " readings");
     }
 
     /**
      * DELETE /humidity/clear
-     * Clear all readings from database
+     * Clears all readings from the database
      */
     @DELETE
     @Path("/clear")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response clearReadings() {
-        int count = db.clearAllReadings();
-        return Response.ok(new MessageResponse("Cleared " + count + " readings from database")).build();
+    public MessageResponse clearReadings() throws SQLException {
+        return new MessageResponse("Cleared " + db.clearAllReadings() + " readings from database");
     }
 
-    /**
-     * GET /humidity/simulate/{minutes}
-     * Simulate sensor readings for the last N minutes
-     */
-    @GET
-    @Path("/simulate/{minutes}")
-    @Produces(MediaType.APPLICATION_JSON)
-    public Response simulateReadings(@PathParam("minutes") int minutes) {
-        int count = 0;
-        for (int i = minutes; i >= 0; i--) {
-            double soilMoisture = 60 + (random.nextDouble() * 25);
-            double airHumidity = 40 + (random.nextDouble() * 35);
-
-            HumidityReading reading = new HumidityReading(soilMoisture, airHumidity);
-            // Adjust timestamp to simulate historical data
-            reading.setTimestamp(reading.getTimestamp().minusMinutes(i));
-
-            if (db.saveHumidityReading(reading)) {
-                count++;
-            }
-        }
-
-        return Response.ok(new MessageResponse("Simulated " + count + " readings")).build();
+    /** False for null and NaN as well. */
+    private static boolean isPercentage(Double value) {
+        return value != null && value >= 0 && value <= 100;
     }
 
-    // Helper classes for JSON responses
+    // Helper classes for JSON
+    public static class NewReading {
+        public Double soilMoisture;
+        public Double airHumidity;
+    }
+
     public static class StatusResponse {
         public String status;
         public String message;

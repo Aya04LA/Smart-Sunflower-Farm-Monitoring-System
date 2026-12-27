@@ -1,199 +1,159 @@
 package com.sunflower.farm.dashboard;
 
 import java.sql.*;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.*;
 
 /**
- * Data manager for dashboard - fetches data from all sensors
+ * Data manager for dashboard - reads the data of all sensors from the database.
+ * Every request opens one connection and closes it again.
  */
 public class DashboardDataManager {
 
-    private static final String URL = System.getenv().getOrDefault("DB_URL", "jdbc:mysql://localhost:3307/sunflower_farm");
-    private static final String USER = System.getenv().getOrDefault("DB_USER", "root");
-    private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "root");
+    private static final int RECENT_ALERTS = 5;
+    private static final int MAX_POINTS = 2000;
 
-    private Connection connection;
+    /** Where each sensor's data is: JSON name -> table and (JSON name -> column). */
+    private record Source(String table, Map<String, String> columns) {
+    }
 
-    public DashboardDataManager() {
-        try {
-            Class.forName("com.mysql.cj.jdbc.Driver");
-            this.connection = DriverManager.getConnection(URL, USER, PASSWORD);
-        } catch (Exception e) {
-            System.err.println("❌ Database connection failed: " + e.getMessage());
-            e.printStackTrace();
+    private static final Map<String, Source> SOURCES = Map.of(
+            "humidity", new Source("humidity_readings",
+                    Map.of("soilMoisture", "soil_moisture", "airHumidity", "air_humidity")),
+            "temperature", new Source("temperature_readings",
+                    Map.of("airTemp", "air_temperature", "soilTemp", "soil_temperature")),
+            "ph", new Source("ph_readings",
+                    Map.of("phLevel", "ph_level")),
+            "weather", new Source("weather_readings",
+                    Map.of("windSpeed", "wind_speed", "rainfall", "rainfall", "sunlightHours", "sunlight_hours")));
+
+    private final String url;
+    private final Properties settings = new Properties();
+
+    public DashboardDataManager(String url, String user, String password) {
+        this.url = url;
+        settings.setProperty("user", user);
+        settings.setProperty("password", password);
+        if (url.startsWith("jdbc:mysql:")) {
+            settings.setProperty("connectTimeout", "3000");
+            settings.setProperty("socketTimeout", "10000");
+            try {
+                Class.forName("com.mysql.cj.jdbc.Driver"); // not found automatically inside a web app
+            } catch (ClassNotFoundException e) {
+                throw new IllegalStateException("MySQL driver is missing", e);
+            }
         }
     }
 
-    public Map<String, Object> getDashboardData() {
-        Map<String, Object> data = new HashMap<>();
-
-        data.put("humidity", getLatestHumidity());
-        data.put("temperature", getLatestTemperature());
-        data.put("ph", getLatestPh());
-        data.put("weather", getLatestWeather());
-        data.put("alerts", getRecentAlerts(5));
-        data.put("stats", getSystemStats());
-
-        return data;
+    public static DashboardDataManager fromEnvironment() {
+        return new DashboardDataManager(
+                System.getenv().getOrDefault("DB_URL", "jdbc:mysql://localhost:3307/sunflower_farm"),
+                System.getenv().getOrDefault("DB_USER", "root"),
+                System.getenv().getOrDefault("DB_PASSWORD", "root"));
     }
 
-    private Map<String, Object> getLatestHumidity() {
-        String sql = "SELECT * FROM humidity_readings ORDER BY timestamp DESC LIMIT 1";
+    private Connection open() throws SQLException {
+        return DriverManager.getConnection(url, settings);
+    }
+
+    public Map<String, Object> getDashboardData() throws SQLException {
+        try (Connection connection = open()) {
+            Map<String, Object> data = new HashMap<>();
+            for (String sensor : SOURCES.keySet()) {
+                data.put(sensor, getLatest(connection, SOURCES.get(sensor)));
+            }
+            data.put("alerts", getAlerts(connection));
+            data.put("stats", getStats(connection));
+            return data;
+        }
+    }
+
+    /** The latest reading and its age, or null if the sensor has never reported. */
+    private Map<String, Object> getLatest(Connection connection, Source source) throws SQLException {
+        String sql = "SELECT * FROM " + source.table() + " ORDER BY timestamp DESC, id DESC LIMIT 1";
         try (Statement stmt = connection.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {
-            if (rs.next()) {
-                Map<String, Object> data = new HashMap<>();
-                data.put("soilMoisture", rs.getDouble("soil_moisture"));
-                data.put("airHumidity", rs.getDouble("air_humidity"));
-                data.put("status", rs.getString("status"));
-                data.put("timestamp", rs.getTimestamp("timestamp").toString());
-                return data;
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
+            return rs.next() ? toReading(rs, source) : null;
         }
-        return null;
     }
 
-    private Map<String, Object> getLatestTemperature() {
-        String sql = "SELECT * FROM temperature_readings ORDER BY timestamp DESC LIMIT 1";
-        try (Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
-            if (rs.next()) {
-                Map<String, Object> data = new HashMap<>();
-                data.put("airTemp", rs.getDouble("air_temperature"));
-                data.put("soilTemp", rs.getDouble("soil_temperature"));
-                data.put("status", rs.getString("status"));
-                data.put("timestamp", rs.getTimestamp("timestamp").toString());
-                return data;
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-        return null;
-    }
-
-    private Map<String, Object> getLatestPh() {
-        String sql = "SELECT * FROM ph_readings ORDER BY timestamp DESC LIMIT 1";
-        try (Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
-            if (rs.next()) {
-                Map<String, Object> data = new HashMap<>();
-                data.put("phLevel", rs.getDouble("ph_level"));
-                data.put("status", rs.getString("status"));
-                data.put("timestamp", rs.getTimestamp("timestamp").toString());
-                return data;
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-        return null;
-    }
-
-    private Map<String, Object> getLatestWeather() {
-        String sql = "SELECT * FROM weather_readings ORDER BY timestamp DESC LIMIT 1";
-        try (Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery(sql)) {
-            if (rs.next()) {
-                Map<String, Object> data = new HashMap<>();
-                data.put("windSpeed", rs.getDouble("wind_speed"));
-                data.put("rainfall", rs.getDouble("rainfall"));
-                data.put("sunlightHours", rs.getDouble("sunlight_hours"));
-                data.put("timestamp", rs.getTimestamp("timestamp").toString());
-                return data;
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-        return null;
-    }
-
-    private List<Map<String, Object>> getRecentAlerts(int count) {
-        List<Map<String, Object>> alerts = new ArrayList<>();
-        String sql = "SELECT * FROM alerts ORDER BY timestamp DESC LIMIT ?";
-
-        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setInt(1, count);
-            ResultSet rs = stmt.executeQuery();
-
-            while (rs.next()) {
-                Map<String, Object> alert = new HashMap<>();
-                alert.put("alertType", rs.getString("alert_type"));
-                alert.put("severity", rs.getString("severity"));
-                alert.put("message", rs.getString("message"));
-                alert.put("timestamp", rs.getTimestamp("timestamp").toString());
-                alert.put("resolved", rs.getBoolean("resolved"));
-                alerts.add(alert);
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-
-        return alerts;
-    }
-
-    private Map<String, Object> getSystemStats() {
-        Map<String, Object> stats = new HashMap<>();
-
-        try (Statement stmt = connection.createStatement()) {
-            ResultSet rs = stmt.executeQuery("SELECT COUNT(*) as count FROM humidity_readings");
-            if (rs.next()) stats.put("totalHumidityReadings", rs.getInt("count"));
-
-            rs = stmt.executeQuery("SELECT COUNT(*) as count FROM temperature_readings");
-            if (rs.next()) stats.put("totalTemperatureReadings", rs.getInt("count"));
-
-            rs = stmt.executeQuery("SELECT COUNT(*) as count FROM ph_readings");
-            if (rs.next()) stats.put("totalPhReadings", rs.getInt("count"));
-
-            rs = stmt.executeQuery("SELECT COUNT(*) as count FROM weather_readings");
-            if (rs.next()) stats.put("totalWeatherReadings", rs.getInt("count"));
-
-            rs = stmt.executeQuery("SELECT COUNT(*) as count FROM alerts WHERE resolved = false");
-            if (rs.next()) stats.put("unresolvedAlerts", rs.getInt("count"));
-
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-
-        return stats;
-    }
-
-    public List<Map<String, Object>> getHumidityHistory(int hours) {
-        return getHistory("humidity_readings", "soil_moisture", "air_humidity", hours);
-    }
-
-    public List<Map<String, Object>> getTemperatureHistory(int hours) {
-        return getHistory("temperature_readings", "air_temperature", "soil_temperature", hours);
-    }
-
-    private List<Map<String, Object>> getHistory(String table, String field1, String field2, int hours) {
+    public List<Map<String, Object>> getHistory(String sensor, int hours) throws SQLException {
+        Source source = SOURCES.get(sensor);
+        // The services store their local time, so "now" also has to come from Java, not from MySQL.
+        String sql = "SELECT * FROM " + source.table() + " WHERE timestamp > ? ORDER BY timestamp DESC, id DESC LIMIT ?";
         List<Map<String, Object>> history = new ArrayList<>();
-        String sql = "SELECT * FROM " + table +
-                " WHERE timestamp > DATE_SUB(NOW(), INTERVAL ? HOUR) ORDER BY timestamp ASC";
-
-        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-            stmt.setInt(1, hours);
-            ResultSet rs = stmt.executeQuery();
-
-            while (rs.next()) {
-                Map<String, Object> reading = new HashMap<>();
-                reading.put("value1", rs.getDouble(field1));
-                reading.put("value2", rs.getDouble(field2));
-                reading.put("timestamp", rs.getTimestamp("timestamp").toString());
-                history.add(reading);
+        try (Connection connection = open();
+             PreparedStatement stmt = connection.prepareStatement(sql)) {
+            stmt.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now().minusHours(hours)));
+            stmt.setInt(2, MAX_POINTS);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    history.add(toReading(rs, source));
+                }
             }
-        } catch (SQLException e) {
-            e.printStackTrace();
         }
-
+        Collections.reverse(history);
         return history;
     }
 
-    public void close() {
-        try {
-            if (connection != null) connection.close();
-        } catch (SQLException e) {
-            e.printStackTrace();
+    private static Map<String, Object> toReading(ResultSet rs, Source source) throws SQLException {
+        Map<String, Object> reading = new HashMap<>();
+        for (Map.Entry<String, String> column : source.columns().entrySet()) {
+            reading.put(column.getKey(), rs.getDouble(column.getValue()));
+        }
+        reading.put("status", rs.getString("status"));
+        putTime(reading, rs);
+        return reading;
+    }
+
+    /** ageSeconds saves the browser from comparing its own clock with this one. */
+    private static void putTime(Map<String, Object> target, ResultSet rs) throws SQLException {
+        LocalDateTime timestamp = rs.getTimestamp("timestamp").toLocalDateTime();
+        target.put("timestamp", timestamp.toString());
+        target.put("ageSeconds", Math.max(0, Duration.between(timestamp, LocalDateTime.now()).toSeconds()));
+    }
+
+    /** All open alerts first (at most 20), then the last few resolved ones. */
+    private List<Map<String, Object>> getAlerts(Connection connection) throws SQLException {
+        List<Map<String, Object>> alerts = new ArrayList<>();
+        String sql = "SELECT * FROM alerts WHERE resolved = ? ORDER BY timestamp DESC, id DESC LIMIT ?";
+        try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+            for (boolean resolved : new boolean[]{false, true}) {
+                stmt.setBoolean(1, resolved);
+                stmt.setInt(2, resolved ? RECENT_ALERTS : 20);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        Map<String, Object> alert = new HashMap<>();
+                        alert.put("alertType", rs.getString("alert_type"));
+                        alert.put("severity", rs.getString("severity"));
+                        alert.put("message", rs.getString("message"));
+                        alert.put("recommendation", rs.getString("recommendation"));
+                        alert.put("resolved", resolved);
+                        putTime(alert, rs);
+                        alerts.add(alert);
+                    }
+                }
+            }
+        }
+        return alerts;
+    }
+
+    private Map<String, Object> getStats(Connection connection) throws SQLException {
+        Map<String, Object> stats = new HashMap<>();
+        try (Statement stmt = connection.createStatement()) {
+            for (Map.Entry<String, Source> source : SOURCES.entrySet()) {
+                stats.put(source.getKey(), count(stmt, source.getValue().table()));
+            }
+            stats.put("openAlerts", count(stmt, "alerts WHERE resolved = FALSE"));
+        }
+        return stats;
+    }
+
+    private static int count(Statement stmt, String from) throws SQLException {
+        try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + from)) {
+            rs.next();
+            return rs.getInt(1);
         }
     }
 }

@@ -1,178 +1,189 @@
 # 🌻 Smart Sunflower Farm Monitoring System
 
-A distributed IoT system for real-time agricultural monitoring using multiple communication technologies.
+A distributed-systems course project: a **simulated** sunflower farm where every sensor service
+speaks a different protocol (REST, SOAP, Java RMI, raw TCP), critical readings travel through Kafka
+as alerts, and one web dashboard shows it all.
 
-## 📋 Overview
+![The dashboard while the soil is too dry: a red banner, the four sensor cards with their trends, and one open alert that says what to do](docs/dashboard.png)
 
-This project implements a complete distributed system for monitoring sunflower farm conditions. It demonstrates the use of 5 different distributed computing technologies working together to collect, process, and visualize sensor data in real-time.
+## 🎯 What it does
 
-## 🎯 Features
+- Each service takes a simulated reading **every 10 seconds** and stores it in MySQL.
+- Values wander around normal. Now and then something goes wrong for a minute or two: dry soil, a heat wave, acid soil or a storm.
+- When a sensor becomes critical, its service sends **one** alert to Kafka, and another message when it recovers.
+  The alert service saves both, so alerts open and close by themselves.
+- The dashboard refreshes every 10 seconds. It shows how old each reading is and says so when a
+  sensor goes silent or the database is down.
 
-- **Real-time Sensor Monitoring**: Humidity, Temperature, pH, and Weather data collection
-- **Multi-Technology Architecture**: REST, SOAP, RMI, TCP Sockets, and Kafka
-- **Alert System**: Automated alerts when conditions fall outside optimal ranges
-- **Web Dashboard**: Beautiful, responsive UI with auto-refresh and live data visualization
-- **Data Persistence**: MySQL database for historical data storage and analysis
+There is no real hardware: the numbers are generated, and they change faster than on a real farm.
 
 ## 🏗️ Architecture
 
-The system consists of 5 independent distributed services:
-
 | Service | Technology | Port | Purpose |
 |---------|-----------|------|---------|
-| Humidity Service | JAX-RS (REST) | 8081 | Soil & air humidity monitoring |
-| Temperature Service | JAX-WS (SOAP) | 8085 | Air & soil temperature monitoring |
-| pH Service | Java RMI | 1099 | Soil pH level monitoring |
-| Weather Service | TCP Sockets | 9090 | Wind, rain, and sunlight monitoring |
-| Alert System | Apache Kafka | 9092 | Real-time alert messaging |
-| Dashboard | Web App | 8090 | Data visualization & monitoring |
+| Humidity Service | JAX-RS (REST) | 8081 | Soil & air humidity |
+| Temperature Service | JAX-WS (SOAP) | 8085 | Air & soil temperature |
+| pH Service | Java RMI | 1099 | Soil pH |
+| Weather Service | TCP sockets | 9090 | Wind, rain and sunlight |
+| Alert Service | Apache Kafka | 9092 (broker) | Saves alerts from the `sunflower-alerts` topic |
+| Dashboard | Web app (Jetty) | 8090 | Shows readings, trends and alerts |
 
 ```
-  Humidity ── REST ──┐
-  Temperature ─ SOAP ┤
-  pH ───────── RMI ──┼──> MySQL (sunflower_farm) ──> Dashboard (:8090)
-  Weather ──── TCP ──┘
-  Alert producer ── Kafka topic "sunflower-alerts" ──> Alert consumer
+ clients                services                              storage            browser
+
+ REST ───> Humidity ────┐
+ SOAP ───> Temperature ─┤── readings ──────────────────────>  MySQL  ──> Dashboard (:8090)
+ RMI ────> pH ──────────┤                                       ^
+ TCP ────> Weather ─────┘                                       │
+              │                                                 │
+              └── critical / recovered ──> Kafka ──> Alert service
 ```
 
-## 🚀 Technologies Used
+The dashboard reads the database only; it does not call the services.
 
-- **Backend**: Java 17, Maven
-- **Web Services**: JAX-RS (Jersey), JAX-WS
-- **Messaging**: Apache Kafka
-- **Database**: MySQL
-- **Frontend**: HTML, CSS, JavaScript
-- **Server**: Jetty
+### Five ways to communicate, side by side
 
-## 📦 Prerequisites
+| | In this project | Good at | Costs |
+|---|---|---|---|
+| **REST** | JSON over HTTP; errors are status codes (400, 503) | Any client can use it, even a browser | No formal contract: the client has to know the fields |
+| **SOAP** | The WSDL describes every operation; errors are SOAP faults | A contract that tools can turn into a client | A lot of XML around a small answer |
+| **RMI** | `getCurrentReading()` returns a real Java object | Feels like calling a local method | Java on both sides, with the same classes |
+| **TCP** | One text command per line, one line of JSON back | Very little overhead, full control | You build it all yourself: message ends, limits, timeouts |
+| **Kafka** | Alerts wait in a topic until the alert service has saved them | Sender and receiver need not run at the same time | A broker to run, and messages can arrive twice |
 
-- JDK 17 or higher
-- Apache Maven
-- Docker Desktop (runs MySQL and Kafka for you), or local MySQL 8 + Kafka installs
-- IntelliJ IDEA (recommended) or any Java IDE
+### What happens when something fails
 
-## ⚙️ Installation & Setup
+| Down | Effect |
+|---|---|
+| MySQL | Clients get an error instead of a false success, and the dashboard shows a banner. Saving resumes without restarts; readings from the gap are not stored. |
+| Kafka | Readings continue. The alert is tried again with every new reading while the sensor stays critical. |
+| Alert service | Alerts wait in Kafka and are saved when it is back. |
+| A sensor service | After 60 seconds its card says "No recent data". |
 
-### 1. Start MySQL and Kafka
+## ⚙️ Run it
+
+You need JDK 17 or newer, Maven, and Docker (for MySQL and Kafka).
+
+**1. Start MySQL and Kafka**
 
 ```bash
-docker compose up -d
+docker compose up -d --wait
 ```
 
-This starts MySQL on `localhost:3307` (it creates the `sunflower_farm` schema from
-[`database-setup.sql`](database-setup.sql) on first start) and Kafka on `localhost:9092`.
-The `sunflower-alerts` topic is created automatically.
+This creates the tables from [`database-setup.sql`](database-setup.sql) on the first start.
+If you ran an older version of this project, reset the database first, because the tables have changed.
+This deletes the stored readings: `docker compose down -v`.
+
+**2. Build and test**
+
+```bash
+mvn package
+```
+
+**3. Start the services**, each in its own terminal, from the project folder
+
+```bash
+java -jar humidity-service/target/humidity-service.jar
+```
+```bash
+java -jar temperature-service/target/temperature-service.jar
+```
+```bash
+java -jar ph-service/target/ph-service.jar
+```
+```bash
+java -jar weather-service/target/weather-service.jar
+```
+```bash
+java -jar alert-service/target/alert-service.jar
+```
+
+**4. Start the dashboard**
+
+```bash
+cd dashboard
+mvn jetty:run
+```
+
+Open <http://localhost:8090>.
+
+**5. Cause an alert** without waiting for one: report very dry soil.
+
+```bash
+curl -X POST -H "Content-Type: application/json" -d '{"soilMoisture": 20, "airHumidity": 50}' http://localhost:8081/api/humidity/reading
+```
+
+(In Windows PowerShell:
+`Invoke-RestMethod -Method Post -ContentType application/json -Body '{"soilMoisture": 20, "airHumidity": 50}' http://localhost:8081/api/humidity/reading`)
+
+The dashboard turns red at its next refresh. The soil recovers over about half a minute, and the alert closes.
 
 <details>
 <summary>Without Docker</summary>
 
-Create the schema with `mysql -u root -p < database-setup.sql`, start Kafka, and create the topic:
-
-```bash
-.\bin\windows\kafka-topics.bat --create --topic sunflower-alerts --bootstrap-server localhost:9092 --partitions 3 --replication-factor 1
-```
-
-If your MySQL is not on port 3307, set `DB_URL` (see below).
+Create the tables with `mysql -u root -p < database-setup.sql`, start Kafka, and set the variables
+below. Kafka creates the `sunflower-alerts` topic by itself unless that is switched off in its settings.
 </details>
 
-### 2. Configuration
+### Settings
 
-Every service reads its settings from environment variables. The defaults match `docker compose`,
-so you only need these if your setup differs:
+The defaults match `docker compose`.
 
 | Variable | Default | Used by |
 |----------|---------|---------|
 | `DB_URL` | `jdbc:mysql://localhost:3307/sunflower_farm` | all services, dashboard |
 | `DB_USER` | `root` | all services, dashboard |
 | `DB_PASSWORD` | `root` | all services, dashboard, docker compose |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | alert service |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | all services |
+| `SENSOR_INTERVAL_SECONDS` | `10` | the four sensor services |
 
-### 3. Build
+## 🧪 Try each protocol
 
-```bash
-mvn package
-```
+- **REST**: open <http://localhost:8081/api/humidity/current>
+- **SOAP**: `java -cp temperature-service/target/temperature-service.jar com.sunflower.farm.temperature.TemperatureClient`
+- **RMI**: `java -cp ph-service/target/ph-service.jar com.sunflower.farm.ph.PhRMIClient`
+- **TCP**: `java -cp weather-service/target/weather-service.jar com.sunflower.farm.weather.WeatherInteractiveClient`
+- **Kafka**: `java -cp alert-service/target/alert-service.jar com.sunflower.farm.alert.AlertProducer`
 
-The root `pom.xml` builds all six modules at once.
+`mvn package` also runs the automated tests. They talk to the real REST, RMI and TCP servers, with an
+in-memory database instead of MySQL and a mock broker instead of Kafka, so they need no Docker.
 
-### 4. Run Services
+## 📊 Sunflower conditions
 
-Run each server's main class from your IDE (or `java -cp` the built jar):
+| | Normal | Critical |
+|---|---|---|
+| Soil moisture | 60–80% | below 50% or above 85% |
+| Air humidity | 40–70% | below 30% or above 80% |
+| Air temperature | 20–30°C | below 15°C or above 35°C |
+| Soil temperature | 15–25°C | below 10°C or above 30°C |
+| Soil pH | 6.0–7.5 | below 5.5 or above 8.0 |
+| Wind | under 40 km/h | above 60 km/h |
+| Rain | under 50 mm | above 100 mm |
+| Sunlight | 6–8 hours | below 4 hours |
 
-| Service | Main class |
-|---------|-----------|
-| Humidity (REST) | `com.sunflower.farm.HumidityServer` (or `java -jar humidity-service/target/humidity-service-1.0-SNAPSHOT.jar`) |
-| Temperature (SOAP) | `com.sunflower.farm.temperature.TemperatureServer` |
-| pH (RMI) | `com.sunflower.farm.ph.PhRMIServer` |
-| Weather (TCP) | `com.sunflower.farm.weather.WeatherTCPServer` |
-| Alerts (Kafka) | `com.sunflower.farm.alert.AlertConsumer` (listener), `AlertProducer` (sender) |
+Anything in between is a warning.
 
-**Dashboard:**
-```bash
-cd dashboard
-mvn jetty:run
-```
-
-### 5. Access Dashboard
-Open browser: `http://localhost:8090`
-
-## 🧪 Testing Services
-
-Each service includes test clients:
-
-- **REST**: Test in browser or Postman at `http://localhost:8081/api/humidity/current`
-- **SOAP**: Run `TemperatureClient.java`
-- **RMI**: Run `PhRMIClient.java`
-- **TCP**: Run `WeatherInteractiveClient.java`
-- **Kafka**: Use `AlertProducer.java` to send test alerts
-
-## 📊 Optimal Sunflower Conditions
-
-The system monitors these parameters:
-
-- **Temperature**: 20-30°C (air), 15-25°C (soil)
-- **Humidity**: 60-80% (soil), 40-70% (air)
-- **pH Level**: 6.0-7.5
-- **Sunlight**: 6-8 hours/day
-- **Wind**: < 40 km/h
-
-## 🎓 Academic Context
-
-This project was developed as part of the Distributed Systems course (2025-2026) to demonstrate understanding of:
-
-- Distributed system architecture
-- Multiple communication protocols
-- Service-oriented architecture (SOA)
-- Message queue systems
-- Real-time data processing
-- Full-stack development
-
-## 📝 Project Structure
+## 📝 Project structure
 
 ```
-sunflower-farm/
-├── humidity-service/      # JAX-RS REST API
-├── temperature-service/   # JAX-WS SOAP Service
-├── ph-service/           # Java RMI Service
-├── weather-service/      # TCP Socket Server
-├── alert-service/        # Kafka Producer/Consumer
-└── dashboard/            # Web Dashboard
+├── common/               # Shared: database access, alerts, simulated signals
+├── humidity-service/     # JAX-RS REST API
+├── temperature-service/  # JAX-WS SOAP service
+├── ph-service/           # Java RMI service
+├── weather-service/      # TCP socket server
+├── alert-service/        # Kafka consumer, and a producer for test alerts
+└── dashboard/            # Web dashboard
 ```
 
-## 🤝 Contributing
+## ⚠️ Limits
 
-This is an academic project, but suggestions and improvements are welcome!
+This is a course project for one computer. All ports accept local connections only, there are no user
+accounts, and the default database password is `root`.
 
-## 📄 License
+## 🎓 Context
+
+Developed for the Distributed Systems course (2025-2026) at ISMAGI Rabat.
+
+**Authors:** [Laajoul Aya](https://www.linkedin.com/in/ayalaajoul/) and Fadil Aboubakar Sidik
 
 This project is for educational purposes.
-
-## 👤 Author
-
-[Laajoul Aya -- Fadil Aboubakar Sidik]  
-[https://www.linkedin.com/in/ayalaajoul/]  
-[ISMAGI RABAT] - Distributed Systems Course
-
----
-
-⭐ If you found this project helpful, please give it a star!

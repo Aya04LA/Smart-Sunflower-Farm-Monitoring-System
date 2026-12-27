@@ -40,17 +40,22 @@ CREATE TABLE IF NOT EXISTS weather_readings (
     wind_speed     DOUBLE      NOT NULL,
     rainfall       DOUBLE      NOT NULL,
     sunlight_hours DOUBLE      NOT NULL,
+    status         VARCHAR(50),
     timestamp      DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_weather_ts (timestamp)
 );
 
 CREATE TABLE IF NOT EXISTS alerts (
-    id         INT AUTO_INCREMENT PRIMARY KEY,
-    alert_type VARCHAR(50)  NOT NULL,
-    severity   VARCHAR(20)  NOT NULL,
-    message    VARCHAR(500) NOT NULL,
-    sensor_id  VARCHAR(50),
-    timestamp  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    resolved   BOOLEAN      NOT NULL DEFAULT FALSE,
-    INDEX idx_alerts_ts (timestamp)
+    id             INT AUTO_INCREMENT PRIMARY KEY,
+    event_id       VARCHAR(100) NOT NULL UNIQUE, -- Kafka may deliver twice; stored once
+    alert_type     VARCHAR(50)  NOT NULL,
+    severity       VARCHAR(20)  NOT NULL,
+    message        VARCHAR(500) NOT NULL,
+    recommendation VARCHAR(500),
+    sensor_id      VARCHAR(50)  NOT NULL,
+    timestamp      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resolved       BOOLEAN      NOT NULL DEFAULT FALSE,
+    resolved_at    DATETIME,
+    INDEX idx_alerts_ts (timestamp),
+    INDEX idx_alerts_open (resolved, sensor_id)
 );

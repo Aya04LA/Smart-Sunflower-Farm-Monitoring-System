@@ -35,7 +35,7 @@ public interface IPhService extends Remote {
     List<PhReading> getHistory(int count) throws RemoteException;
 
     /**
-     * Get all readings
+     * Get the stored readings, newest first (at most 1000)
      */
     List<PhReading> getAllReadings() throws RemoteException;
 

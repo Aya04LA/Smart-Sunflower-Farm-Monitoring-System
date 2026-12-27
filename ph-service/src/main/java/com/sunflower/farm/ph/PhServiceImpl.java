@@ -1,9 +1,12 @@
 package com.sunflower.farm.ph;
 
+import com.sunflower.farm.common.Database;
+
 import java.rmi.RemoteException;
 import java.rmi.server.UnicastRemoteObject;
+import java.sql.SQLException;
 import java.util.List;
-import java.util.Random;
+import java.util.Locale;
 
 /**
  * RMI Service Implementation for pH Monitoring
@@ -12,136 +15,89 @@ import java.util.Random;
  */
 public class PhServiceImpl extends UnicastRemoteObject implements IPhService {
 
-    private DatabaseManager db;
-    private Random random;
-    private PhReading lastReading;
-    private static final String[] SOIL_TYPES = {"Sandy", "Loamy", "Clay", "Silty"};
+    private final transient PhSensor sensor;
+    private final transient DatabaseManager db;
 
     /**
      * Constructor must throw RemoteException
      */
-    public PhServiceImpl() throws RemoteException {
-        super();
-        this.db = new DatabaseManager();
-        this.random = new Random();
-        System.out.println("✅ pH Service initialized");
+    public PhServiceImpl(PhSensor sensor, DatabaseManager db) throws RemoteException {
+        super(0, null, PhRMIServer.LOCAL_ONLY); // 0 = any free port
+        this.sensor = sensor;
+        this.db = db;
     }
 
     @Override
     public PhReading getCurrentReading() throws RemoteException {
-        // Simulate realistic pH readings for sunflowers
-        // Optimal: 6.0-7.5
-        double phLevel = 5.5 + (random.nextDouble() * 2.5); // 5.5-8.0
-        String soilType = SOIL_TYPES[random.nextInt(SOIL_TYPES.length)];
-
-        PhReading reading = new PhReading(phLevel, soilType);
-        this.lastReading = reading;
-
-        // Save to database
-        boolean saved = db.savePhReading(reading);
-
-        // Create alert if critical
-        if ("CRITICAL".equals(reading.getStatus()) && saved) {
-            db.createAlert(
-                    "PH_ALERT",
-                    "HIGH",
-                    String.format("pH level critical! Current: %.2f (Optimal: 6.0-7.5)", phLevel),
-                    reading.getSensorId()
-            );
-            System.out.println("⚠️ CRITICAL pH ALERT: " + phLevel);
+        try {
+            return sensor.current();
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
         }
-
-        System.out.println("📊 pH Reading: " + phLevel + " - " + reading.getStatus());
-        return reading;
     }
 
     @Override
     public double getPhLevel() throws RemoteException {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
-        return lastReading.getPhLevel();
+        return getCurrentReading().getPhLevel();
     }
 
     @Override
     public String getStatus() throws RemoteException {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
+        PhReading reading = getCurrentReading();
+        String message = switch (reading.getStatus()) {
+            case "NORMAL" -> "pH level optimal for sunflower growth (6.0-7.5)";
+            case "WARNING" -> "pH level approaching critical range";
+            default -> "ALERT: pH level outside safe range! Immediate action needed";
+        };
 
-        String message;
-        switch(lastReading.getStatus()) {
-            case "NORMAL":
-                message = "pH level optimal for sunflower growth (6.0-7.5)";
-                break;
-            case "WARNING":
-                message = "pH level approaching critical range";
-                break;
-            case "CRITICAL":
-                message = "ALERT: pH level outside safe range! Immediate action needed";
-                break;
-            default:
-                message = "Unknown status";
-        }
-
-        return String.format("Status: %s - %s (Current pH: %.2f)",
-                lastReading.getStatus(), message, lastReading.getPhLevel());
+        return String.format(Locale.ROOT, "Status: %s - %s (Current pH: %.2f)",
+                reading.getStatus(), message, reading.getPhLevel());
     }
 
     @Override
     public List<PhReading> getHistory(int count) throws RemoteException {
-        return db.getRecentPhReadings(count);
+        try {
+            return db.getRecent(count);
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
+        }
     }
 
     @Override
     public List<PhReading> getAllReadings() throws RemoteException {
-        return db.getAllPhReadings();
+        return getHistory(Database.MAX_ROWS);
     }
 
     @Override
     public int simulateReadings(int count) throws RemoteException {
-        int saved = 0;
-        System.out.println("🔄 Simulating " + count + " pH readings...");
-
-        for (int i = 0; i < count; i++) {
-            double phLevel = 5.5 + (random.nextDouble() * 2.5);
-            String soilType = SOIL_TYPES[random.nextInt(SOIL_TYPES.length)];
-
-            PhReading reading = new PhReading(phLevel, soilType);
-            reading.setTimestamp(reading.getTimestamp().minusMinutes(count - i));
-
-            if (db.savePhReading(reading)) {
-                saved++;
-            }
+        try {
+            return sensor.simulatePast(count);
+        } catch (SQLException e) {
+            throw databaseUnavailable(e);
         }
+    }
 
-        System.out.println("✅ Simulated " + saved + " readings");
-        return saved;
+    /** Only the message is passed on: the client may not have the MySQL driver's classes. */
+    private static RemoteException databaseUnavailable(SQLException e) {
+        System.err.println("❌ Database error: " + Database.reason(e));
+        return new RemoteException("The database is not available right now");
     }
 
     @Override
     public String getSoilAcidity() throws RemoteException {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
-
-        double ph = lastReading.getPhLevel();
+        double ph = getPhLevel();
         if (ph < 6.5) {
-            return "Acidic (pH " + String.format("%.2f", ph) + ")";
+            return "Acidic (pH " + String.format(Locale.ROOT, "%.2f", ph) + ")";
         } else if (ph > 7.5) {
-            return "Alkaline (pH " + String.format("%.2f", ph) + ")";
+            return "Alkaline (pH " + String.format(Locale.ROOT, "%.2f", ph) + ")";
         } else {
-            return "Neutral (pH " + String.format("%.2f", ph) + ")";
+            return "Neutral (pH " + String.format(Locale.ROOT, "%.2f", ph) + ")";
         }
     }
 
     @Override
     public String getRecommendation() throws RemoteException {
-        if (lastReading == null) {
-            getCurrentReading();
-        }
-
-        double ph = lastReading.getPhLevel();
+        double ph = getPhLevel();
 
         if (ph < 5.5) {
             return "⚠️ Soil too acidic! Add lime (calcium carbonate) to raise pH. Target: 6.0-7.5";
@@ -158,7 +114,6 @@ public class PhServiceImpl extends UnicastRemoteObject implements IPhService {
 
     @Override
     public String ping() throws RemoteException {
-        return "pH Monitoring Service is running! 🧪 Current pH: " +
-                (lastReading != null ? String.format("%.2f", lastReading.getPhLevel()) : "N/A");
+        return "pH Monitoring Service is running! 🧪";
     }
 }
